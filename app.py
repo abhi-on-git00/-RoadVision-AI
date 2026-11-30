@@ -1,3 +1,8 @@
+
+
+
+
+
 import io
 from pathlib import Path
 import streamlit as st
@@ -7,10 +12,12 @@ from ultralytics import YOLO
 
 st.set_page_config(page_title='RoadVision AI', page_icon='🛣️', layout='wide')
 st.markdown('''<style>
-.stApp {background:#10151c;color:#e8edf3;} [data-testid="stHeader"]{background:transparent;} [data-testid="stSidebar"]{background:#18212c;} .block-container{max-width:1400px;padding-top:2rem;} h1,h2,h3{color:#f4f6fa!important;} .hero{background:linear-gradient(115deg,#202c38,#3d3020);border:1px solid #665333;border-radius:20px;padding:40px;margin-bottom:24px;} .hero h1{font-size:clamp(32px,5vw,60px);margin:8px 0;} .hero p{color:#c8d0da;} .eyebrow{color:#f5b94e;letter-spacing:3px;font-size:12px;} [data-testid="stMetric"]{background:#202b36;border:1px solid #394552;border-radius:14px;padding:18px;} [data-testid="stMetricValue"]{color:#f5b94e;} .stButton button{border-radius:10px;} .hero{animation:appear .5s ease;} @keyframes appear{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}} @media(prefers-reduced-motion:reduce){.hero{animation:none}}
-</style><div class="hero"><div class="eyebrow">INFRASTRUCTURE INTELLIGENCE / COMPUTER VISION</div><h1>RoadVision AI.</h1><p>Inspect road surfaces. Detect visible damage. Explore evidence for smarter maintenance.</p></div>''',unsafe_allow_html=True)
+.stApp{background:#101419;color:#e8edf3} [data-testid="stHeader"]{background:transparent} [data-testid="stSidebar"]{background:#1c222b} .block-container{max-width:1400px;padding-top:2rem} h1,h2,h3{color:#f1f5f9!important} .hero{position:relative;overflow:hidden;background:linear-gradient(110deg,#151b22 25%,#353126);border:1px solid #655332;border-radius:22px;padding:48px 32px;margin-bottom:20px;animation:appear .6s ease} .hero h1{font-size:clamp(32px,5vw,64px);line-height:1.05;margin:14px 0} .hero p{color:#c8d0da;max-width:550px} .eyebrow{color:#f5b942;letter-spacing:2px;font-size:12px;font-weight:700} .road{position:absolute;right:0;bottom:0;width:40%;height:100%;opacity:.25;pointer-events:none} .features{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:0 0 24px} .feature{background:#1c222b;border:1px solid #343b44;border-radius:14px;padding:20px;transition:transform .2s,border-color .2s} .feature:hover{transform:translateY(-4px);border-color:#f5b942} .feature b{color:#f5b942;display:block;margin-bottom:8px} .feature span{color:#c8d0da;font-size:14px} [data-testid="stMetric"]{background:#1c222b;border:1px solid #343b44;border-radius:14px;padding:18px} [data-testid="stMetricValue"]{color:#f5b942} .stButton button,.stDownloadButton button{border-radius:10px} .stButton button[kind="primary"]{background:#f5b942;color:#101419;border:0;font-weight:700} [data-testid="stFileUploaderDropzone"]{background:#1c222b;border:1px dashed #77623e} @keyframes appear{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}} @media(max-width:650px){.features{grid-template-columns:1fr}.hero{padding:26px}.road{opacity:.12}} @media(prefers-reduced-motion:reduce){.hero{animation:none}.feature{transition:none}}
+</style><div class="hero"><svg class="road" viewBox="0 0 400 260" preserveAspectRatio="xMidYMid slice"><path d="M180 0 L220 0 L400 260 L0 260 Z" fill="#77808a"/><path d="M180 0 L0 260 M220 0 L400 260" stroke="#f5b942" stroke-width="3"/><path d="M200 0 V260" stroke="#f1f5f9" stroke-width="4" stroke-dasharray="20 18"/><rect x="240" y="140" width="65" height="48" fill="none" stroke="#f5b942" stroke-width="3"/><path d="M250 150 l20 15 -10 15 30 4" stroke="#111" stroke-width="4" fill="none"/></svg><div class="eyebrow">ROADVISION AI / INFRASTRUCTURE INTELLIGENCE</div><h1>Smarter Roads.<br>Safer Tomorrow.</h1><p>Detect, analyze and visualize road surface damage using computer vision.</p><div class="eyebrow">CUSTOM YOLO MODEL · RESEARCH PROTOTYPE</div></div><div class="features"><div class="feature"><b>01 / Damage detection</b><span>Inspect road photographs for visible damage.</span></div><div class="feature"><b>02 / YOLO intelligence</b><span>Custom trained model with adjustable thresholds.</span></div><div class="feature"><b>03 / Visual analytics</b><span>Explore detections and export evidence.</span></div></div>''',unsafe_allow_html=True)
 st.caption('Academic research prototype · Not a certified road safety inspection system')
 with st.sidebar:
+    st.markdown('### ROADVISION / AI')
+    st.caption('INSPECTION CONTROL PANEL')
     st.header('Detection settings')
     confidence=st.slider('Minimum confidence',0.05,0.95,0.25,0.05)
     iou=st.slider('Overlap threshold (IoU)',0.1,0.9,0.45,0.05)
@@ -32,6 +39,8 @@ except Exception as e:
     st.error(f'Model could not load: {e}'); st.stop()
 workspace,research=st.tabs(['Detection workspace','Research & evaluation'])
 with workspace:
+    st.subheader('01 / Inspection workspace')
+    st.caption('Upload a road photograph, adjust the model settings and run detection.')
     upload=st.file_uploader('Upload a road photograph',type=['jpg','jpeg','png'],key='road')
     if upload:
         try:
@@ -57,9 +66,15 @@ with workspace:
                 st.caption(f'Results settings: confidence {conf_used:.2f}, IoU {iou_used:.2f}, resolution {size_used}. Coordinates refer to resized input.')
                 df=pd.DataFrame(rows,columns=['Damage class','Confidence','x1','y1','x2','y2'])
                 a,b,c=st.columns(3); a.metric('Detections',len(df)); b.metric('Classes detected',df['Damage class'].nunique()); c.metric('Mean confidence',f"{df['Confidence'].mean():.1%}" if len(df) else '—')
-                left,right=st.columns(2); left.image(image,caption='Original'); right.image(png,caption='Annotated detections')
+                st.subheader('02 / Visual inspection')
+                view=st.radio('Comparison view',['Side by side','Original','AI detections'],horizontal=True)
+                if view=='Side by side':
+                    left,right=st.columns(2); left.image(image,caption='Original'); right.image(png,caption='Annotated detections')
+                elif view=='Original': st.image(image,caption='Original')
+                else: st.image(png,caption='Annotated detections')
+                st.subheader('03 / Detection analytics')
                 if len(df):
-                    st.bar_chart(df['Damage class'].value_counts()); st.dataframe(df,hide_index=True)
+                    st.bar_chart(df['Damage class'].value_counts(),color='#f5b942'); st.dataframe(df,hide_index=True)
                 else: st.info('No detections above the selected threshold. This does not prove the road is undamaged.')
                 st.download_button('Download annotated image',png,'roadvision-detections.png','image/png')
                 st.download_button('Download detection CSV',df.to_csv(index=False),'roadvision-detections.csv','text/csv')
@@ -77,3 +92,8 @@ with research:
             if cols: st.line_chart(df.set_index('epoch')[cols] if 'epoch' in df else df[cols])
         except Exception as e: st.error(str(e))
     st.caption('No evaluation scores are prefilled. Use your actual held-out test results for performance claims.')
+
+
+
+
+
