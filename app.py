@@ -1,5 +1,11 @@
 
 import io
+import hashlib
+import threading
+import time
+import numpy as np
+from PIL import ImageDraw, ImageFont
+import cv2
 from pathlib import Path
 import streamlit as st
 import pandas as pd
@@ -232,7 +238,7 @@ using computer vision.
 </p>
 
 <div class="eyebrow">
-CUSTOM YOLO MODEL · RESEARCH PROTOTYPE
+V2.5 · ENHANCED INFERENCE · RESEARCH PROTOTYPE
 </div>
 
 </div>
@@ -277,6 +283,8 @@ with st.sidebar:
         "Resolution: 640 px"
     )
 
+    mode = st.radio("Detection mode", ["Smart Auto", "Fast", "High detail", "Advanced"], help="Smart Auto: automatic image analysis and conditional second passes. Fast: one pass at selected resolution. High detail: 960 px. Advanced: two resolutions, slower and experimental.")
+    enhance = st.checkbox("Adaptive contrast (experimental)", value=False, help="May help low-contrast images but may also introduce false positives.")
     confidence = st.slider(
         "Minimum Confidence",
         min_value=0.05,
@@ -325,6 +333,14 @@ with st.sidebar:
         "640 px recommended. Try 960 px for smaller defects."
     )
 
+    if mode == "Smart Auto":
+        st.info("Automatic mode overrides manual confidence, IoU, resolution and contrast settings. Other modes retain manual controls.")
+    if mode == "High detail":
+        size = 960
+    elif mode == "Advanced":
+        size = 960
+    st.caption(f"Effective resolution: {640 if mode == 'Advanced' else size}" + (" + 960 px" if mode == "Advanced" else " px"))
+
     if confidence < 0.25:
         st.warning(
             "Exploratory mode: Lower confidence settings "
@@ -371,7 +387,7 @@ with st.sidebar:
 # Load the trained YOLO model
 @st.cache_resource
 def load_model(path, modified):
-    return YOLO(path)
+    return YOLO(path), threading.RLock()
 
 
 model_path = Path(__file__).resolve().parent / "best.pt"
@@ -388,7 +404,7 @@ if not model_path.is_file():
 
 try:
 
-    model = load_model(
+    model, model_lock = load_model(
         str(model_path),
         model_path.stat().st_mtime_ns
     )
@@ -451,7 +467,7 @@ with workspace:
         """)
 
         st.caption(
-            "Confidence is a model score, not measured "
+            "Review levels are heuristic, not calibrated probabilities. Confidence is a model score, not measured "
             "accuracy or physical damage severity."
         )
 
@@ -493,115 +509,97 @@ with workspace:
                 width=500
             )
 
-            # Run model inference
-            if st.button(
-                "Detect Road Damage",
-                type="primary"
-            ):
-
-                st.session_state.pop("road_result", None)
-
-                with st.spinner(
-                    "Analyzing road surface damage..."
-                ):
-
-                    result = model.predict(
-                        image,
-                        conf=confidence,
-                        iou=iou,
-                        imgsz=size,
-                        device="cpu",
-                        verbose=False
-                    )[0]
-
-                    rows = []
-
-                    if result.boxes is not None:
-
-                        boxes = (
-                            result.boxes.xyxy.cpu().tolist()
-                        )
-
-                        classes = (
-                            result.boxes.cls.cpu().tolist()
-                        )
-
-                        scores = (
-                            result.boxes.conf.cpu().tolist()
-                        )
-
-                        for box, cls, score in zip(
-                            boxes,
-                            classes,
-                            scores
-                        ):
-
-                            rows.append({
-                                "Damage class": str(
-                                    result.names[int(cls)]
-                                ),
-                                "Confidence": round(score, 4),
-                                "x1": round(box[0], 1),
-                                "y1": round(box[1], 1),
-                                "x2": round(box[2], 1),
-                                "y2": round(box[3], 1)
-                            })
-
-                    output = Image.fromarray(
-                        result.plot()[:, :, ::-1].copy()
-                    )
-
-                    buffer = io.BytesIO()
-
-                    output.save(
-                        buffer,
-                        format="PNG"
-                    )
-
-                    st.session_state.road_result = (
-                        upload.getvalue(),
-                        rows,
-                        buffer.getvalue(),
-                        confidence,
-                        iou,
-                        size
-                    )
-
-            # Retrieve the latest detection results
+            # Cache only the latest result in this user's session.
+            signature = ("smart-v1", hashlib.sha256(upload.getvalue()).hexdigest(), confidence, iou, size, mode, enhance, model_path.stat().st_mtime_ns)
             saved = st.session_state.get("road_result")
-
-            if saved and saved[0] == upload.getvalue():
-
-                (
-                    _,
-                    rows,
-                    png,
-                    conf_used,
-                    iou_used,
-                    size_used
-                ) = saved
-
-                if (
-                    conf_used,
-                    iou_used,
-                    size_used
-                ) != (
-                    confidence,
-                    iou,
-                    size
-                ):
-
-                    st.warning(
-                        "Detector settings have changed. "
-                        "Click Detect Road Damage again "
-                        "to refresh the results."
-                    )
-
-                st.caption(
+            if st.button("Detect Road Damage", type="primary"):
+                if not saved or saved[0] != signature:
+                    st.session_state.pop("road_result", None)
+                    with st.spinner("Analyzing road surface damage..."):
+                        start = time.perf_counter()
+                        source = image
+                        gray = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2GRAY)
+                        brightness = float(gray.mean())
+                        contrast = float(gray.std())
+                        sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+                        auto = mode == "Smart Auto"
+                        def enhanced(img):
+                            lab = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2LAB)
+                            l, a, b = cv2.split(lab)
+                            l = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8,8)).apply(l)
+                            return Image.fromarray(cv2.cvtColor(cv2.merge((l,a,b)), cv2.COLOR_LAB2RGB))
+                        candidates = []
+                        passes = []
+                        effective_iou = .45 if auto else iou
+                        def run_pass(img, resolution, threshold, tag):
+                            passes.append(f"{tag}: {resolution}px / {threshold:.0%}")
+                            result = model.predict(img, conf=threshold, iou=effective_iou, imgsz=resolution, device="cpu", verbose=False, max_det=100)[0]
+                            if result.boxes is not None:
+                                for box, cls, score in zip(result.boxes.xyxy.cpu().tolist(), result.boxes.cls.cpu().tolist(), result.boxes.conf.cpu().tolist()):
+                                    candidates.append((box, int(cls), float(score), tag))
+                        with model_lock:
+                            if auto:
+                                run_pass(image, 640, .10, "Original")
+                                weak = not candidates or max(c[2] for c in candidates) < .50
+                                difficult = contrast < 45 or brightness < 75 or brightness > 190
+                                if weak or difficult or max(image.size) >= 1000:
+                                    run_pass(image, 960, .10, "High detail")
+                                if difficult or weak:
+                                    run_pass(enhanced(image), 640, .10, "Contrast")
+                            else:
+                                source = enhanced(image) if enhance else image
+                                for resolution in ([640, 960] if mode == "Advanced" else [size]):
+                                    run_pass(source, resolution, confidence, str(resolution))
+                        def overlap(a, b):
+                            intersection = max(0, min(a[2],b[2])-max(a[0],b[0])) * max(0,min(a[3],b[3])-max(a[1],b[1]))
+                            union = (a[2]-a[0])*(a[3]-a[1]) + (b[2]-b[0])*(b[3]-b[1]) - intersection
+                            return intersection / union if union > 0 else 0
+                        kept = []
+                        support = []
+                        for box, cls, score, tag in sorted(candidates, key=lambda x: x[2], reverse=True):
+                            agreement = len({t for other,c,sc,t in candidates if c == cls and overlap(box,other) >= .45})
+                            if auto and score < (.15 if agreement >= 2 else .25):
+                                continue
+                            if not any(cls == c and overlap(box, old) > effective_iou for old,c,_ in kept):
+                                kept.append((box,cls,score))
+                                support.append(agreement)
+                        diagnostics = f"Brightness {brightness:.0f} | Contrast {contrast:.0f} | Sharpness {sharpness:.0f} | " + "; ".join(passes)
+                        rows = []
+                        output = image.copy()
+                        draw = ImageDraw.Draw(output)
+                        font = ImageFont.load_default()
+                        for (box, cls, score), agreement in zip(kept, support):
+                            name = str(model.names[cls])
+                            level = "High" if score >= .75 else "Moderate" if score >= .5 else "Low" if score >= .25 else "Uncertain"
+                            rows.append({"Damage class":name,"Confidence":score,"Review level":level,"Matching passes":agreement, **dict(zip(["x1","y1","x2","y2"], [round(v,1) for v in box]))})
+                            color = "#f5b942" if score >= .25 else "#ff7777"
+                            draw.rectangle(box, outline=color, width=max(2, image.width//400))
+                            text = f"{name} {score:.1%}"
+                            x,y = max(0,int(box[0])), max(0,int(box[1])-15)
+                            bounds = draw.textbbox((x,y),text,font=font)
+                            draw.rectangle(bounds,fill="#101419")
+                            draw.text((x,y),text,fill=color,font=font)
+                        buffer = io.BytesIO()
+                        output.save(buffer, format="PNG")
+                        st.session_state.road_result = (signature, rows, buffer.getvalue(), time.perf_counter()-start, diagnostics)
+                else:
+                    st.caption("Reusing identical inspection results.")
+            saved = st.session_state.get("road_result")
+            if saved and saved[0] != signature:
+                st.warning("Image or settings changed. Run detection again to refresh results.")
+            if saved and saved[0] == signature:
+                _, rows, png, elapsed, diagnostics = saved
+                conf_used, iou_used, size_used = confidence, iou, size
+                st.caption(diagnostics)
+                if mode == "Smart Auto":
+                    st.caption("Auto filtering: 25% for single-pass candidates; 15% for candidates matching across passes. IoU 0.45. Agreement is not proof of correctness.")
+                st.caption(f"Mode: {mode} | Contrast enhancement: {enhance} | Original processing time: {elapsed:.2f} s")
+                if mode != "Smart Auto":
+                    st.caption(
                     f"Results settings: "
                     f"Confidence {conf_used:.0%} | "
                     f"IoU {iou_used:.2f} | "
-                    f"Resolution {size_used} px"
+                    f"Resolution {'640 + 960' if mode == 'Advanced' else size_used} px"
                 )
 
                 df = pd.DataFrame(
@@ -609,6 +607,8 @@ with workspace:
                     columns=[
                         "Damage class",
                         "Confidence",
+                        "Review level",
+                        "Matching passes",
                         "x1",
                         "y1",
                         "x2",
@@ -787,6 +787,10 @@ with workspace:
 with research:
 
     st.subheader("Model Evaluation")
+    st.info("Deployed model: V2 weights. V2.5 changes inference only; improved accuracy has not been established.")
+    st.markdown("**V3 dataset preparation — completed, retraining pending**")
+    st.dataframe(pd.DataFrame({"Split": ["Train", "Validation", "Test"], "Images": [7100,449,450]}), hide_index=True)
+    st.caption("7,999 images passed basic image and annotation checks; 1,924 pothole training bounding boxes. These are dataset preparation results, not V3 model performance. GPU training and duplicate-content checks remain pending.")
 
     st.caption(
         "Evaluate the trained model using genuine "
